@@ -2,14 +2,15 @@ package main
 
 import (
 	"fmt"
-	"github.com/sirupsen/logrus"
-	"github.com/urfave/cli"
-	"go-docker/common"
-	"go-docker/network"
 	"os"
 
+	"github.com/sirupsen/logrus"
+	"github.com/urfave/cli"
+
 	"go-docker/cgroups/subsystem"
+	"go-docker/common"
 	"go-docker/container"
+	"go-docker/network"
 )
 
 // 创建namespace隔离的容器进程
@@ -80,7 +81,7 @@ var runCommand = cli.Command{
 		detach := ctx.Bool("d")
 
 		if tty && detach {
-			return fmt.Errorf("ti and d paramter can not both provided")
+			return fmt.Errorf("ti and d parameter can not both provided")
 		}
 
 		containerName := ctx.String("name")
@@ -91,12 +92,11 @@ var runCommand = cli.Command{
 		envs := ctx.StringSlice("e")
 		ports := ctx.StringSlice("p")
 
-		Run(cmdArray, tty, res, containerName, imageName, volume, net, envs, ports)
-		return nil
+		return Run(cmdArray, tty, res, containerName, imageName, volume, net, envs, ports)
 	},
 }
 
-// 初始化容器内容,挂载proc文件系统，运行用户执行程序
+// 初始化容器内容，挂载proc文件系统，运行用户执行程序
 var initCommand = cli.Command{
 	Name:  "init",
 	Usage: "Init container process run user's process in container. Do not call it outside",
@@ -106,26 +106,27 @@ var initCommand = cli.Command{
 	},
 }
 
-// 导出容器内容
+// 将容器导出为镜像
 var commitCommand = cli.Command{
 	Name:  "commit",
-	Usage: "docker commit a container into image",
+	Usage: "commit a container into image",
 	Flags: []cli.Flag{
 		cli.StringFlag{
 			Name:  "c",
-			Usage: "export image path",
+			Usage: "image tar save path",
 		},
 	},
 	Action: func(ctx *cli.Context) error {
 		if len(ctx.Args()) < 1 {
 			return fmt.Errorf("missing container name")
 		}
-		imageName := ctx.Args().Get(0)
+		containerName := ctx.Args().Get(0)
 		imagePath := ctx.String("c")
-		return container.CommitContainer(imageName, imagePath)
+		return container.CommitContainer(containerName, imagePath)
 	},
 }
 
+// 查看容器列表
 var listCommand = cli.Command{
 	Name:  "ps",
 	Usage: "list all container",
@@ -135,6 +136,7 @@ var listCommand = cli.Command{
 	},
 }
 
+// 查看容器日志
 var logCommand = cli.Command{
 	Name:  "logs",
 	Usage: "look container log",
@@ -148,11 +150,12 @@ var logCommand = cli.Command{
 	},
 }
 
+// 进入容器执行命令
 var execCommand = cli.Command{
 	Name:  "exec",
 	Usage: "exec a command into container",
 	Action: func(ctx *cli.Context) error {
-		// 如果环境变量里面有 PID,那么则什么都不执行
+		// 如果环境变量里面有 PID，说明是 nsenter 回调，直接返回
 		pid := os.Getenv(common.EnvExecPid)
 		if pid != "" {
 			logrus.Infof("pid callback pid %s, gid: %d", pid, os.Getgid())
@@ -173,6 +176,7 @@ var execCommand = cli.Command{
 	},
 }
 
+// 停止容器
 var stopCommand = cli.Command{
 	Name:  "stop",
 	Usage: "stop a container",
@@ -186,6 +190,7 @@ var stopCommand = cli.Command{
 	},
 }
 
+// 删除容器
 var removeCommand = cli.Command{
 	Name:  "rm",
 	Usage: "rm a container",
@@ -199,6 +204,7 @@ var removeCommand = cli.Command{
 	},
 }
 
+// 容器网络管理
 var networkCommand = cli.Command{
 	Name:  "network",
 	Usage: "container network commands",
@@ -218,16 +224,14 @@ var networkCommand = cli.Command{
 			},
 			Action: func(context *cli.Context) error {
 				if len(context.Args()) < 1 {
-					return fmt.Errorf("Missing network name")
+					return fmt.Errorf("missing network name")
 				}
-				err := network.Init()
-				if err != nil {
+				if err := network.Init(); err != nil {
 					logrus.Errorf("network init failed, err: %v", err)
 					return err
 				}
 				// 创建网络
-				err = network.CreateNetwork(context.String("driver"), context.String("subnet"), context.Args()[0])
-				if err != nil {
+				if err := network.CreateNetwork(context.String("driver"), context.String("subnet"), context.Args()[0]); err != nil {
 					return fmt.Errorf("create network error: %+v", err)
 				}
 				return nil
@@ -237,12 +241,10 @@ var networkCommand = cli.Command{
 			Name:  "list",
 			Usage: "list container network",
 			Action: func(context *cli.Context) error {
-				err := network.Init()
-				if err != nil {
+				if err := network.Init(); err != nil {
 					logrus.Errorf("network init failed, err: %v", err)
 					return err
 				}
-
 				network.ListNetwork()
 				return nil
 			},
@@ -252,16 +254,13 @@ var networkCommand = cli.Command{
 			Usage: "remove container network",
 			Action: func(context *cli.Context) error {
 				if len(context.Args()) < 1 {
-					return fmt.Errorf("Missing network name")
+					return fmt.Errorf("missing network name")
 				}
-
-				err := network.Init()
-				if err != nil {
+				if err := network.Init(); err != nil {
 					logrus.Errorf("network init failed, err: %v", err)
 					return err
 				}
-				err = network.DeleteNetwork(context.Args()[0])
-				if err != nil {
+				if err := network.DeleteNetwork(context.Args()[0]); err != nil {
 					return fmt.Errorf("remove network error: %+v", err)
 				}
 				return nil

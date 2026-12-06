@@ -1,12 +1,12 @@
 package subsystem
 
 import (
-	"github.com/sirupsen/logrus"
 	"testing"
 )
 
-func TestGetCgroupPath(t *testing.T) {
-	logrus.Infof(findCgroupMountPoint("memory"))
-	logrus.Infof(findCgroupMountPoint("cpu"))
-	logrus.Infof(findCgroupMountPoint("cpuset"))
+func TestFindCgroupMountPoint(t *testing.T) {
+	for _, name := range []string{"memory", "cpu", "cpuset"} {
+		cgroupPath, err := findCgroupMountPoint(name)
+		t.Logf("%s cgroup mount point: %s, err: %v", name, cgroupPath, err)
+	}
 }

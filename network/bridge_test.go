@@ -1,53 +1,47 @@
 package network
 
 import (
-	"go-docker/container"
+	"os"
 	"testing"
+
+	"github.com/vishvananda/netlink"
 )
 
-func TestBridgeInit(t *testing.T) {
-	d := BridgeNetworkDriver{}
-	_, err := d.Create("192.168.0.1/24", "test-bridge")
-	t.Logf("err: %v", err)
-}
-
-func TestBridgeConnect(t *testing.T) {
-	ep := Endpoint{
-		ID: "test container",
+// 测试创建与删除网桥
+func TestBridgeCreate(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("requires root permission")
 	}
-
-	n := Network{
-		Name: "test-bridge",
-	}
-
-	d := BridgeNetworkDriver{}
-	err := d.Connect(&n, &ep)
-	t.Logf("err: %v", err)
-}
-
-func TestNetworkConnect(t *testing.T) {
-
-	cInfo := &container.ContainerInfo{
-		Id:  "test-container",
-		Pid: "15438",
-	}
-
 	d := BridgeNetworkDriver{}
 	n, err := d.Create("192.168.0.1/24", "test-bridge")
-	t.Logf("err: %v", n)
-
-	Init()
-
-	networks[n.Name] = n
-	err = Connect(n.Name, cInfo)
-	t.Logf("err: %v", err)
+	if err != nil {
+		t.Fatalf("create bridge, err: %v", err)
+	}
+	if err := d.Delete(*n); err != nil {
+		t.Fatalf("delete bridge, err: %v", err)
+	}
 }
 
-func TestLoad(t *testing.T) {
-	n := Network{
-		Name: "test-bridge",
+// 测试连接网络端点
+func TestBridgeConnect(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("requires root permission")
 	}
-	n.load("/var/run/go-docker/network/network/testbridge")
+	d := BridgeNetworkDriver{}
+	n, err := d.Create("192.168.0.1/24", "test-bridge")
+	if err != nil {
+		t.Fatalf("create bridge, err: %v", err)
+	}
+	defer d.Delete(*n)
 
-	t.Logf("network: %v", n)
+	ep := Endpoint{
+		ID:      "test-container",
+		Network: n,
+	}
+	if err := d.Connect(n, &ep); err != nil {
+		t.Fatalf("connect bridge, err: %v", err)
+	}
+	if err := netlink.LinkDel(&ep.Device); err != nil {
+		t.Logf("delete endpoint device, err: %v", err)
+	}
 }

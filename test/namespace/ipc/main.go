@@ -7,9 +7,7 @@ import (
 	"syscall"
 )
 
-/**
-ipc namespace 主要是用来隔离 System VIPC 和 POSIX message queues的
-*/
+// ipc namespace 主要是用来隔离 System VIPC 和 POSIX message queues 的
 func main() {
 	cmd := exec.Command("sh")
 	cmd.SysProcAttr = &syscall.SysProcAttr{

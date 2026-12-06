@@ -15,36 +15,38 @@ import (
 type BridgeNetworkDriver struct {
 }
 
+// 返回驱动名
 func (d *BridgeNetworkDriver) Name() string {
 	return "bridge"
 }
 
+// 创建网络
 func (d *BridgeNetworkDriver) Create(subnet string, name string) (*Network, error) {
-	ip, ipRange, _ := net.ParseCIDR(subnet)
+	ip, ipRange, err := net.ParseCIDR(subnet)
+	if err != nil {
+		logrus.Errorf("parse subnet: %s, err: %v", subnet, err)
+		return nil, err
+	}
 	ipRange.IP = ip
 	n := &Network{
 		Name:    name,
 		IpRange: ipRange,
 		Driver:  d.Name(),
 	}
-	err := d.initBridge(n)
-	if err != nil {
-		logrus.Errorf("error init bridge: %v", err)
+	if err := d.initBridge(n); err != nil {
+		logrus.Errorf("init bridge, err: %v", err)
 		return nil, err
 	}
 
-	return n, err
+	return n, nil
 }
 
+// 删除网络
 func (d *BridgeNetworkDriver) Delete(network Network) error {
-	bridgeName := network.Name
-	br, err := netlink.LinkByName(bridgeName)
-	if err != nil {
-		return err
-	}
-	return netlink.LinkDel(br)
+	return d.deleteBridge(&network)
 }
 
+// 连接容器网络端点到网络
 func (d *BridgeNetworkDriver) Connect(network *Network, endpoint *Endpoint) error {
 	bridgeName := network.Name
 	br, err := netlink.LinkByName(bridgeName)
@@ -52,6 +54,9 @@ func (d *BridgeNetworkDriver) Connect(network *Network, endpoint *Endpoint) erro
 		return err
 	}
 
+	if len(endpoint.ID) < 5 {
+		return fmt.Errorf("endpoint id is too short: %s", endpoint.ID)
+	}
 	la := netlink.NewLinkAttrs()
 	la.Name = endpoint.ID[:5]
 	la.MasterIndex = br.Attrs().Index
@@ -67,30 +72,32 @@ func (d *BridgeNetworkDriver) Connect(network *Network, endpoint *Endpoint) erro
 	}
 
 	if err = netlink.LinkSetUp(&endpoint.Device); err != nil {
-		logrus.Errorf("add endpoint device: %v", err)
+		logrus.Errorf("set endpoint device up, err: %v", err)
 		return err
 	}
 	return nil
 }
 
+// 从网络上移除容器网络端点
 func (d *BridgeNetworkDriver) Disconnect(network Network, endpoint *Endpoint) error {
+	// 暂不支持断开网络
 	return nil
 }
 
+// 初始化网桥
 func (d *BridgeNetworkDriver) initBridge(n *Network) error {
-	// try to get bridge by name, if it already exists then just exit
 	bridgeName := n.Name
 	if err := createBridgeInterface(bridgeName); err != nil {
 		logrus.Errorf("add bridge: %s, err: %v", bridgeName, err)
 		return err
 	}
 
-	// Set bridge IP
+	// 设置网桥 IP
 	gatewayIP := *n.IpRange
 	gatewayIP.IP = n.IpRange.IP
 
 	if err := setInterfaceIP(bridgeName, gatewayIP.String()); err != nil {
-		logrus.Errorf("assigning address: %s on bridge: %s with an error: %v", gatewayIP, bridgeName, err)
+		logrus.Errorf("assigning address: %s on bridge: %s, err: %v", gatewayIP, bridgeName, err)
 		return err
 	}
 
@@ -99,7 +106,7 @@ func (d *BridgeNetworkDriver) initBridge(n *Network) error {
 		return err
 	}
 
-	// Setup iptables
+	// 设置 iptables，让容器可以访问外网
 	if err := setupIPTables(bridgeName, n.IpRange); err != nil {
 		logrus.Errorf("setting iptables for %s, err: %v", bridgeName, err)
 		return err
@@ -108,18 +115,16 @@ func (d *BridgeNetworkDriver) initBridge(n *Network) error {
 	return nil
 }
 
-// deleteBridge deletes the bridge
+// 删除网桥
 func (d *BridgeNetworkDriver) deleteBridge(n *Network) error {
 	bridgeName := n.Name
 
-	// get the link
 	l, err := netlink.LinkByName(bridgeName)
 	if err != nil {
 		logrus.Errorf("get link with name %s failed: %v", bridgeName, err)
 		return err
 	}
 
-	// delete the link
 	if err := netlink.LinkDel(l); err != nil {
 		logrus.Errorf("remove bridge interface %s, err: %v", bridgeName, err)
 		return err
@@ -128,13 +133,16 @@ func (d *BridgeNetworkDriver) deleteBridge(n *Network) error {
 	return nil
 }
 
+// 创建网桥设备，如果已经存在则直接复用
 func createBridgeInterface(bridgeName string) error {
 	_, err := net.InterfaceByName(bridgeName)
-	if err == nil || !strings.Contains(err.Error(), "no such network interface") {
+	if err == nil {
+		return nil
+	}
+	if !strings.Contains(err.Error(), "no such network interface") {
 		return err
 	}
 
-	// create *netlink.Bridge object
 	la := netlink.NewLinkAttrs()
 	la.Name = bridgeName
 
@@ -146,6 +154,7 @@ func createBridgeInterface(bridgeName string) error {
 	return nil
 }
 
+// 启用网络设备
 func setInterfaceUP(interfaceName string) error {
 	iface, err := netlink.LinkByName(interfaceName)
 	if err != nil {
@@ -160,7 +169,7 @@ func setInterfaceUP(interfaceName string) error {
 	return nil
 }
 
-// Set the IP addr of a netlink interface
+// 设置网络设备的 IP 地址
 func setInterfaceIP(name string, rawIP string) error {
 	retries := 2
 	var iface netlink.Link
@@ -181,17 +190,16 @@ func setInterfaceIP(name string, rawIP string) error {
 	if err != nil {
 		return err
 	}
-	addr := &netlink.Addr{IPNet: ipNet, Peer: ipNet, Label: "", Flags: 0, Scope: 0, Broadcast: nil}
+	addr := &netlink.Addr{IPNet: ipNet, Label: ""}
 	return netlink.AddrAdd(iface, addr)
 }
 
+// 设置 iptables，让容器可以访问外网
 func setupIPTables(bridgeName string, subnet *net.IPNet) error {
 	iptablesCmd := fmt.Sprintf("-t nat -A POSTROUTING -s %s ! -o %s -j MASQUERADE", subnet.String(), bridgeName)
 	cmd := exec.Command("iptables", strings.Split(iptablesCmd, " ")...)
-	//err := cmd.Run()
-	output, err := cmd.Output()
-	if err != nil {
-		logrus.Errorf("iptables output: %v, err: %v", output, err)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		logrus.Errorf("iptables output: %s, err: %v", string(output), err)
 		return err
 	}
 	return nil

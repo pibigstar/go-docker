@@ -6,7 +6,7 @@
 - 运行环境： CentOS
 
 ### windows中goland配置
-> windows下要修改goland的OS环境为 linux,不然只会引用`exec_windows.go`而不会引用`exec_linxu_go`
+> windows下要修改goland的OS环境为 linux,不然只会引用`exec_windows.go`而不会引用`exec_linux.go`
 > 在Setting->Go->Build Tags & Vendoring -> OS=linux
 
 ### 设置CentOS支持aufs
@@ -74,6 +74,21 @@ go build .
 
 # 删除容器
 ./go-docker rm test
+
+# 将容器导出为镜像，镜像文件保存在 /root/test.tar
+./go-docker commit -c /root test
+
+# 创建网络
+./go-docker network create --driver bridge --subnet 192.168.0.0/24 test-network
+
+# 查看网络列表
+./go-docker network list
+
+# 使用网络启动容器，将宿主机 8080 端口映射到容器 80 端口
+./go-docker run -d -p 8080:80 --net test-network --name test busybox sh
+
+# 删除网络
+./go-docker network remove test-network
 ```
 
 ## docker核心技术
@@ -109,13 +124,13 @@ echo $$
 ```
 - 查看进程的uts
 ```bash
-readling /proc/进程id/ns/uts
+readlink /proc/进程id/ns/uts
 ```
 - 修改hostname
 ```bash
 hostname -b 新名称
 ```
-- 常看当前用户和用户组
+- 查看当前用户和用户组
 ```bash
 id
 ```

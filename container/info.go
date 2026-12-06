@@ -3,8 +3,6 @@ package container
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/sirupsen/logrus"
-	"go-docker/common"
 	"io/ioutil"
 	"math/rand"
 	"os"
@@ -13,57 +11,67 @@ import (
 	"strings"
 	"text/tabwriter"
 	"time"
+
+	"github.com/sirupsen/logrus"
+
+	"go-docker/common"
 )
 
+// 容器信息
 type ContainerInfo struct {
-	Pid         string   `json:"pid"`     // 容器的init进程再宿主机上的PID
-	Id          string   `json:"id"`      // 容器ID
-	Command     string   `json:"command"` // 容器内init进程的运行命令
-	Name        string   `json:"name"`
-	CreateTime  string   `json:"createTime"`
-	Status      string   `json:"status"`
-	Volume      string   `json:"volume"`      //容器的数据卷
-	PortMapping []string `json:"portmapping"` //端口映射
+	Pid         string   `json:"pid"`         // 容器的init进程在宿主机上的PID
+	Id          string   `json:"id"`          // 容器ID
+	Command     string   `json:"command"`     // 容器内init进程的运行命令
+	Name        string   `json:"name"`        // 容器名
+	CreateTime  string   `json:"createTime"`  // 容器创建时间
+	Status      string   `json:"status"`      // 容器状态
+	Volume      string   `json:"volume"`      // 容器的数据卷
+	PortMapping []string `json:"portmapping"` // 容器的端口映射
 }
 
 // 记录容器信息
-func RecordContainerInfo(containerPID int, cmdArray []string, containerName, containerID string) error {
+// 容器信息保存在 /var/run/go-docker/容器名/config.json 中
+func RecordContainerInfo(containerPID int, cmdArray []string, containerName, containerID, volume string, ports []string) error {
 	info := &ContainerInfo{
-		Pid:        strconv.Itoa(containerPID),
-		Id:         containerID,
-		Command:    strings.Join(cmdArray, ""),
-		Name:       containerName,
-		CreateTime: time.Now().Format("2006-01-02 15:04:05"),
-		Status:     common.Running,
+		Pid:         strconv.Itoa(containerPID),
+		Id:          containerID,
+		Command:     strings.Join(cmdArray, " "),
+		Name:        containerName,
+		CreateTime:  time.Now().Format("2006-01-02 15:04:05"),
+		Status:      common.Running,
+		Volume:      volume,
+		PortMapping: ports,
 	}
 
+	// 创建容器信息目录
 	dir := path.Join(common.DefaultContainerInfoPath, containerName)
-	_, err := os.Stat(dir)
-	if err != nil && os.IsNotExist(err) {
-		err := os.MkdirAll(dir, os.ModePerm)
-		if err != nil {
-			logrus.Errorf("mkdir container dir: %s, err: %v", dir, err)
-			return err
-		}
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		logrus.Errorf("mkdir container dir: %s, err: %v", dir, err)
+		return err
 	}
 
-	fileName := fmt.Sprintf("%s/%s", dir, common.ContainerInfoFileName)
+	// 将容器信息写入 config.json
+	fileName := path.Join(dir, common.ContainerInfoFileName)
 	file, err := os.Create(fileName)
 	if err != nil {
 		logrus.Errorf("create config.json, fileName: %s, err: %v", fileName, err)
 		return err
 	}
+	defer file.Close()
 
-	bs, _ := json.Marshal(info)
-	_, err = file.WriteString(string(bs))
+	bs, err := json.Marshal(info)
 	if err != nil {
+		logrus.Errorf("marshal container info, err: %v", err)
+		return err
+	}
+	if _, err = file.Write(bs); err != nil {
 		logrus.Errorf("write config.json, fileName: %s, err: %v", fileName, err)
 		return err
 	}
-
 	return nil
 }
 
+// 随机生成 n 位数字的容器ID
 func GenContainerID(n int) string {
 	letterBytes := "0123456789"
 	rand.Seed(time.Now().UnixNano())
@@ -74,22 +82,47 @@ func GenContainerID(n int) string {
 	return string(b)
 }
 
+// 更新容器信息
+func saveContainerInfo(containerName string, info *ContainerInfo) error {
+	bs, err := json.Marshal(info)
+	if err != nil {
+		logrus.Errorf("marshal container info, err: %v", err)
+		return err
+	}
+	fileName := path.Join(common.DefaultContainerInfoPath, containerName, common.ContainerInfoFileName)
+	if err := ioutil.WriteFile(fileName, bs, 0644); err != nil {
+		logrus.Errorf("write container config.json, fileName: %s, err: %v", fileName, err)
+		return err
+	}
+	return nil
+}
+
+// 删除容器信息
 func DeleteContainerInfo(containerName string) {
 	dir := path.Join(common.DefaultContainerInfoPath, containerName)
-	err := os.RemoveAll(dir)
-	if err != nil {
-		logrus.Errorf("remove container info, err: %v", err)
+	if err := os.RemoveAll(dir); err != nil {
+		logrus.Errorf("remove container info, dir: %s, err: %v", dir, err)
 	}
 }
 
+// 查看容器列表
 func ListContainerInfo() {
 	files, err := ioutil.ReadDir(common.DefaultContainerInfoPath)
 	if err != nil {
+		if os.IsNotExist(err) {
+			logrus.Infof("no container found")
+			return
+		}
 		logrus.Errorf("read info dir, err: %v", err)
+		return
 	}
 
 	var infos []*ContainerInfo
 	for _, file := range files {
+		// 跳过非容器目录
+		if !file.IsDir() {
+			continue
+		}
 		info, err := getContainerInfo(file.Name())
 		if err != nil {
 			logrus.Errorf("get container info, name: %s, err: %v", file.Name(), err)
@@ -111,6 +144,7 @@ func ListContainerInfo() {
 	}
 }
 
+// 根据容器名读取容器信息
 func getContainerInfo(containerName string) (*ContainerInfo, error) {
 	filePath := path.Join(common.DefaultContainerInfoPath, containerName, common.ContainerInfoFileName)
 	bs, err := ioutil.ReadFile(filePath)
