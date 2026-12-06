@@ -10,10 +10,8 @@ type ResourceConfig struct {
 	CpuSet string
 }
 
-/**
-将cgroup抽象成path, 因为在hierarchy中，cgroup便是虚拟的路径地址
-*/
-type Subystem interface {
+// 将cgroup抽象成path, 因为在hierarchy中，cgroup便是虚拟的路径地址
+type SubSystem interface {
 	// 返回subsystem名字，如 cpu,memory
 	Name() string
 	// 设置cgroup在这个subSystem中的资源限制
@@ -25,7 +23,7 @@ type Subystem interface {
 }
 
 var (
-	Subsystems = []Subystem{
+	Subsystems = []SubSystem{
 		&MemorySubSystem{},
 		// 设置tasks时，这两个必须同时设置
 		&CpuSubSystem{},

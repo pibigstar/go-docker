@@ -1,6 +1,7 @@
 package util
 
 import (
+	"os"
 	"os/exec"
 	"path"
 	"syscall"
@@ -18,8 +19,10 @@ func TestLookPath(t *testing.T) {
 
 // 切换运行时目录
 func TestChangeRunDir(t *testing.T) {
-	err := syscall.Chdir("/root")
-	if err != nil {
+	if os.Geteuid() != 0 {
+		t.Skip("requires root permission")
+	}
+	if err := syscall.Chdir("/root"); err != nil {
 		t.Error(err)
 	}
 	cmd := exec.Command("pwd")

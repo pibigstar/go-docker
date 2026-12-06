@@ -6,6 +6,7 @@ import (
 
 	"github.com/sirupsen/logrus"
 
+	"go-docker/cgroups"
 	"go-docker/common"
 )
 
@@ -21,9 +22,17 @@ func RemoveContainer(containerName string) {
 		logrus.Errorf("can't remove running container")
 		return
 	}
+
+	// 清理容器工作空间：挂载点、读写层与数据卷
+	if err := DeleteWorkSpace(containerName, info.Volume); err != nil {
+		logrus.Errorf("delete work space, err: %v", err)
+	}
+	// 清理容器使用的 cgroup
+	cgroups.NewCGroupManager(containerName).Destroy()
+
+	// 删除容器信息
 	dir := path.Join(common.DefaultContainerInfoPath, containerName)
-	err = os.RemoveAll(dir)
-	if err != nil {
+	if err := os.RemoveAll(dir); err != nil {
 		logrus.Errorf("remove container dir: %s, err: %v", dir, err)
 		return
 	}

@@ -1,14 +1,13 @@
 package container
 
 import (
-	"encoding/json"
-	"io/ioutil"
-	"path"
 	"strconv"
 	"syscall"
+	"time"
 
 	"github.com/sirupsen/logrus"
 
+	"go-docker/cgroups"
 	"go-docker/common"
 )
 
@@ -19,21 +18,35 @@ func StopContainer(containerName string) {
 		logrus.Errorf("get container info, err: %v", err)
 		return
 	}
-	if info.Pid != "" {
-		pid, _ := strconv.Atoi(info.Pid)
-		// 杀死进程
-		if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {
-			logrus.Errorf("stop container, pid: %d, err: %v", pid, err)
-			return
-		}
-		// 修改容器状态
-		info.Status = common.Stop
-		info.Pid = ""
-		bs, _ := json.Marshal(info)
-		fileName := path.Join(common.DefaultContainerInfoPath, containerName, common.ContainerInfoFileName)
-		err := ioutil.WriteFile(fileName, bs, 0622)
-		if err != nil {
-			logrus.Errorf("write container config.json, err: %v", err)
-		}
+	if info.Pid == "" {
+		return
 	}
+
+	pid, err := strconv.Atoi(info.Pid)
+	if err != nil {
+		logrus.Errorf("parse container pid, pid: %s, err: %v", info.Pid, err)
+		return
+	}
+	// 杀死容器 init 进程
+	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {
+		logrus.Errorf("stop container, pid: %d, err: %v", pid, err)
+		return
+	}
+	// 等待进程退出，避免进程还未退出就清理 cgroup
+	for i := 0; i < 20; i++ {
+		if err := syscall.Kill(pid, 0); err != nil {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+
+	// 修改容器状态
+	info.Status = common.Stop
+	info.Pid = ""
+	if err := saveContainerInfo(containerName, info); err != nil {
+		logrus.Errorf("save container info, err: %v", err)
+	}
+
+	// 容器停止后清理 cgroup
+	cgroups.NewCGroupManager(containerName).Destroy()
 }

@@ -3,12 +3,14 @@ package network
 import (
 	"encoding/json"
 	"fmt"
+	"io/ioutil"
 	"net"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"text/tabwriter"
 
@@ -21,25 +23,27 @@ import (
 )
 
 var (
-	drivers  = map[string]NetworkDriver{}
+	// 网络驱动集合，key 为驱动名
+	drivers = map[string]NetworkDriver{}
+	// 已创建的网络集合，key 为网络名
 	networks = map[string]*Network{}
 )
 
 // 网络
 type Network struct {
-	Name    string
-	IpRange *net.IPNet
-	Driver  string
+	Name    string     // 网络名
+	IpRange *net.IPNet // 网络的 IP 网段
+	Driver  string     // 网络驱动名
 }
 
 // 网络端点
 type Endpoint struct {
-	ID          string           `json:"id"`
-	Device      netlink.Veth     `json:"dev"`
-	IPAddress   net.IP           `json:"ip"`
-	MacAddress  net.HardwareAddr `json:"mac"`
-	Network     *Network
-	PortMapping []string
+	ID          string           `json:"id"`  // 端点ID
+	Device      netlink.Veth     `json:"dev"` // 端点网络设备
+	IPAddress   net.IP           `json:"ip"`  // 端点IP地址
+	MacAddress  net.HardwareAddr `json:"mac"` // 端点MAC地址
+	Network     *Network         // 端点所属网络
+	PortMapping []string         // 端口映射
 }
 
 // 网络驱动接口
@@ -56,38 +60,45 @@ type NetworkDriver interface {
 	Disconnect(network Network, endpoint *Endpoint) error
 }
 
+// 将网络信息保存到文件
 func (nw *Network) dump(dumpPath string) error {
-	if _, err := os.Stat(dumpPath); err != nil && os.IsNotExist(err) {
-		err = os.MkdirAll(dumpPath, os.ModePerm)
-		if err != nil {
-			return err
-		}
+	if err := os.MkdirAll(dumpPath, 0755); err != nil {
+		return err
 	}
 
 	nwPath := path.Join(dumpPath, nw.Name)
 	nwFile, err := os.OpenFile(nwPath, os.O_TRUNC|os.O_WRONLY|os.O_CREATE, 0644)
 	if err != nil {
-		logrus.Errorf("error：", err)
+		logrus.Errorf("open network file, path: %s, err: %v", nwPath, err)
 		return err
 	}
 	defer nwFile.Close()
 
-	nwJson, _ := json.Marshal(nw)
-	_, err = nwFile.Write(nwJson)
+	nwJson, err := json.Marshal(nw)
 	if err != nil {
+		logrus.Errorf("marshal network info, err: %v", err)
+		return err
+	}
+	if _, err = nwFile.Write(nwJson); err != nil {
 		logrus.Errorf("write network file, error: %v", err)
 		return err
 	}
 	return nil
 }
 
+// 删除网络信息文件
 func (nw *Network) remove(dumpPath string) error {
-	if _, err := os.Stat(path.Join(dumpPath, nw.Name)); err != nil && os.IsNotExist(err) {
-		return nil
+	nwPath := path.Join(dumpPath, nw.Name)
+	if _, err := os.Stat(nwPath); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
 	}
-	return os.Remove(path.Join(dumpPath, nw.Name))
+	return os.Remove(nwPath)
 }
 
+// 从文件中加载网络信息
 func (nw *Network) load(dumpPath string) error {
 	nwConfigFile, err := os.Open(dumpPath)
 	if err != nil {
@@ -95,14 +106,11 @@ func (nw *Network) load(dumpPath string) error {
 	}
 	defer nwConfigFile.Close()
 
-	nwJson := make([]byte, 2000)
-	n, err := nwConfigFile.Read(nwJson)
+	bs, err := ioutil.ReadAll(nwConfigFile)
 	if err != nil {
 		return err
 	}
-
-	err = json.Unmarshal(nwJson[:n], nw)
-	if err != nil {
+	if err := json.Unmarshal(bs, nw); err != nil {
 		logrus.Errorf("json unmarshal nw info, err: %v", err)
 		return err
 	}
@@ -113,35 +121,31 @@ func (nw *Network) load(dumpPath string) error {
 func Init() error {
 	var bridgeDriver = BridgeNetworkDriver{}
 	drivers[bridgeDriver.Name()] = &bridgeDriver
+	networks = map[string]*Network{}
 
-	if _, err := os.Stat(common.DefaultNetworkPath); err != nil && os.IsNotExist(err) {
-		if err = os.MkdirAll(common.DefaultNetworkPath, os.ModePerm); err != nil {
+	if err := os.MkdirAll(common.DefaultNetworkPath, 0755); err != nil {
+		return err
+	}
+	// 递归遍历目录，加载已创建的网络
+	if err := filepath.Walk(common.DefaultNetworkPath, func(nwPath string, info os.FileInfo, err error) error {
+		if err != nil {
 			return err
 		}
-	}
-	// 递归遍历目录
-	err := filepath.Walk(common.DefaultNetworkPath, func(nwPath string, info os.FileInfo, err error) error {
-		if strings.HasSuffix(nwPath, "/") {
+		if info.IsDir() {
 			return nil
 		}
-		_, nwName := path.Split(nwPath)
-		nw := &Network{
-			Name: nwName,
-		}
-
+		nw := &Network{}
 		if err := nw.load(nwPath); err != nil {
-			logrus.Errorf("error load network: %s", err)
+			logrus.Errorf("load network, path: %s, err: %v", nwPath, err)
+			return nil
 		}
-
-		networks[nwName] = nw
+		networks[nw.Name] = nw
 		return nil
-	})
-
-	if err != nil {
+	}); err != nil {
 		logrus.Errorf("file path walk, err: %v", err)
 		return err
 	}
-	logrus.Infof("networks: %v", networks)
+	logrus.Debugf("networks: %v", networks)
 
 	return nil
 }
@@ -153,22 +157,28 @@ func CreateNetwork(driver, subnet, name string) error {
 		logrus.Errorf("parse cidr, err: %v", err)
 		return err
 	}
-	// 分配一个IP地址
-	ip, err := ipAllocator.Allocate(ipNet)
-	if err != nil {
-		logrus.Errorf("allocate ip, err: %v", err)
+	// 查找网络驱动
+	networkDriver, ok := drivers[driver]
+	if !ok {
+		return fmt.Errorf("no such network driver: %s", driver)
 	}
-	ipNet.IP = ip
+
+	// 为网络分配网关 IP 地址
+	gatewayIP, err := ipAllocator.Allocate(ipNet)
+	if err != nil {
+		logrus.Errorf("allocate gateway ip, err: %v", err)
+		return err
+	}
+	ipNet.IP = gatewayIP
 
 	// 创建网络
-	nw, err := drivers[driver].Create(ipNet.String(), name)
+	nw, err := networkDriver.Create(ipNet.String(), name)
 	if err != nil {
 		return err
 	}
 
-	// 将对象保存到文件中
-	err = nw.dump(common.DefaultNetworkPath)
-	if err != nil {
+	// 将网络对象保存到文件中
+	if err = nw.dump(common.DefaultNetworkPath); err != nil {
 		logrus.Errorf("dump network, err: %v", err)
 		return err
 	}
@@ -179,7 +189,11 @@ func CreateNetwork(driver, subnet, name string) error {
 func Connect(networkName string, containerInfo *container.ContainerInfo) error {
 	network, ok := networks[networkName]
 	if !ok {
-		return fmt.Errorf("no Such network: %s", networkName)
+		return fmt.Errorf("no such network: %s", networkName)
+	}
+	networkDriver, ok := drivers[network.Driver]
+	if !ok {
+		return fmt.Errorf("no such network driver: %s", network.Driver)
 	}
 
 	// 分配容器IP地址
@@ -196,7 +210,7 @@ func Connect(networkName string, containerInfo *container.ContainerInfo) error {
 		PortMapping: containerInfo.PortMapping,
 	}
 	// 调用网络驱动挂载和配置网络端点
-	if err = drivers[network.Driver].Connect(network, ep); err != nil {
+	if err = networkDriver.Connect(network, ep); err != nil {
 		return err
 	}
 	// 给容器的namespace配置容器网络设备IP地址
@@ -205,8 +219,7 @@ func Connect(networkName string, containerInfo *container.ContainerInfo) error {
 	}
 
 	// 配置端口映射
-	err = configPortMapping(ep, containerInfo)
-	if err != nil {
+	if err = configPortMapping(ep); err != nil {
 		logrus.Errorf("config port mapping, err: %v", err)
 		return err
 	}
@@ -220,7 +233,12 @@ func configEndpointIpAddressAndRoute(ep *Endpoint, cinfo *container.ContainerInf
 		logrus.Errorf("fail config endpoint: %v", err)
 		return err
 	}
-	defer enterContainerNetns(&peerLink, cinfo)()
+	// 进入容器的网络 namespace，函数执行完成后恢复
+	restoreNetns, err := enterContainerNetns(&peerLink, cinfo)
+	if err != nil {
+		return err
+	}
+	defer restoreNetns()
 
 	interfaceIP := *ep.Network.IpRange
 	interfaceIP.IP = ep.IPAddress
@@ -252,10 +270,12 @@ func configEndpointIpAddressAndRoute(ep *Endpoint, cinfo *container.ContainerInf
 	return nil
 }
 
-func enterContainerNetns(enLink *netlink.Link, cinfo *container.ContainerInfo) func() {
+// 进入容器的网络 namespace，返回一个恢复原 namespace 的函数
+func enterContainerNetns(enLink *netlink.Link, cinfo *container.ContainerInfo) (func(), error) {
 	f, err := os.OpenFile(fmt.Sprintf("/proc/%s/ns/net", cinfo.Pid), os.O_RDONLY, 0)
 	if err != nil {
-		logrus.Errorf("error get container net namespace, %v", err)
+		logrus.Errorf("get container net namespace, err: %v", err)
+		return nil, err
 	}
 
 	nsFD := f.Fd()
@@ -264,28 +284,38 @@ func enterContainerNetns(enLink *netlink.Link, cinfo *container.ContainerInfo) f
 	// 修改veth peer 另外一端移到容器的namespace中
 	if err = netlink.LinkSetNsFd(*enLink, int(nsFD)); err != nil {
 		logrus.Errorf("set link netns, err: %v", err)
+		f.Close()
+		runtime.UnlockOSThread()
+		return nil, err
 	}
 
 	// 获取当前的网络namespace
 	origns, err := netns.Get()
 	if err != nil {
 		logrus.Errorf("get current netns, err: %v", err)
+		f.Close()
+		runtime.UnlockOSThread()
+		return nil, err
 	}
 
 	// 设置当前进程到新的网络namespace，并在函数执行完成之后再恢复到之前的namespace
 	if err = netns.Set(netns.NsHandle(nsFD)); err != nil {
-		logrus.Errorf("error set netns, %v", err)
+		logrus.Errorf("set netns, err: %v", err)
+		origns.Close()
+		f.Close()
+		runtime.UnlockOSThread()
+		return nil, err
 	}
 	return func() {
-		netns.Set(origns)
+		_ = netns.Set(origns)
 		origns.Close()
 		runtime.UnlockOSThread()
 		f.Close()
-	}
+	}, nil
 }
 
 // 配置端口映射关系
-func configPortMapping(ep *Endpoint, cinfo *container.ContainerInfo) error {
+func configPortMapping(ep *Endpoint) error {
 	for _, pm := range ep.PortMapping {
 		portMapping := strings.Split(pm, ":")
 		if len(portMapping) != 2 {
@@ -295,10 +325,8 @@ func configPortMapping(ep *Endpoint, cinfo *container.ContainerInfo) error {
 		iptablesCmd := fmt.Sprintf("-t nat -A PREROUTING -p tcp -m tcp --dport %s -j DNAT --to-destination %s:%s",
 			portMapping[0], ep.IPAddress.String(), portMapping[1])
 		cmd := exec.Command("iptables", strings.Split(iptablesCmd, " ")...)
-		//err := cmd.Run()
-		output, err := cmd.Output()
-		if err != nil {
-			logrus.Errorf("iptables Output, %v", output)
+		if output, err := cmd.CombinedOutput(); err != nil {
+			logrus.Errorf("iptables output: %s, err: %v", string(output), err)
 			continue
 		}
 	}
@@ -309,7 +337,16 @@ func configPortMapping(ep *Endpoint, cinfo *container.ContainerInfo) error {
 func ListNetwork() {
 	w := tabwriter.NewWriter(os.Stdout, 12, 1, 3, ' ', 0)
 	_, _ = fmt.Fprint(w, "NAME\tIpRange\tDriver\n")
-	for _, nw := range networks {
+	names := make([]string, 0, len(networks))
+	for name := range networks {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		nw := networks[name]
+		if nw.IpRange == nil {
+			continue
+		}
 		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\n",
 			nw.Name,
 			nw.IpRange.String(),
@@ -317,8 +354,7 @@ func ListNetwork() {
 		)
 	}
 	if err := w.Flush(); err != nil {
-		logrus.Errorf("Flush error %v", err)
-		return
+		logrus.Errorf("flush network list, err: %v", err)
 	}
 }
 
@@ -326,16 +362,27 @@ func ListNetwork() {
 func DeleteNetwork(networkName string) error {
 	nw, ok := networks[networkName]
 	if !ok {
-		return fmt.Errorf("no Such Network: %s", networkName)
+		return fmt.Errorf("no such network: %s", networkName)
+	}
+	networkDriver, ok := drivers[nw.Driver]
+	if !ok {
+		return fmt.Errorf("no such network driver: %s", nw.Driver)
 	}
 
-	if err := ipAllocator.Release(nw.IpRange, &nw.IpRange.IP); err != nil {
-		return fmt.Errorf("remove network gateway ip, err: %v", err)
+	// 释放网络网关 IP
+	if nw.IpRange != nil {
+		if err := ipAllocator.Release(nw.IpRange, &nw.IpRange.IP); err != nil {
+			return fmt.Errorf("release network gateway ip, err: %v", err)
+		}
 	}
 
-	if err := drivers[nw.Driver].Delete(*nw); err != nil {
+	if err := networkDriver.Delete(*nw); err != nil {
 		return fmt.Errorf("remove network driver, err: %v", err)
 	}
 
-	return nw.remove(common.DefaultNetworkPath)
+	if err := nw.remove(common.DefaultNetworkPath); err != nil {
+		return fmt.Errorf("remove network file, err: %v", err)
+	}
+	delete(networks, networkName)
+	return nil
 }
